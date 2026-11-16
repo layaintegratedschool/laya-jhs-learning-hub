@@ -455,7 +455,15 @@ function updateOfflinePanel(){
  button.textContent=`Prepare ${selectedGrade} Library`;
 }
 
-$("prepareOfflineButton").addEventListener("click",prepareOfflineLibrary);
+// Bind the offline preparation button only when it exists.
+ // This prevents a missing/stale offline panel from stopping the rest
+ // of the page scripts, including the Administrator login.
+const prepareOfflineButton = $("prepareOfflineButton");
+if (prepareOfflineButton) {
+  prepareOfflineButton.addEventListener("click", prepareOfflineLibrary);
+} else {
+  console.warn("Offline preparation panel is unavailable; administrator functions remain available.");
+}
 
 async function prepareOfflineLibrary(){
  if(selectedGrade==="all")return;
