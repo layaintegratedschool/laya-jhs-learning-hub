@@ -202,6 +202,8 @@ const sb = window.supabase?.createClient
 
 const MODULES_CACHE_KEY = "laya-jhs-public-modules-v1";
 const PDF_CACHE_NAME = "laya-jhs-pdfs-v1";
+const OFFLINE_VERIFIERS_KEY = "laya-jhs-offline-verifiers-v1";
+const OFFLINE_HASH_ITERATIONS = 210000;
 
 let modules = [];
 let selectedGrade = "all";
@@ -393,11 +395,50 @@ async function isPdfSaved(id){
  }
 }
 
+function readOfflineVerifiers(){
+ try{
+  const value=JSON.parse(localStorage.getItem(OFFLINE_VERIFIERS_KEY)||"{}");
+  return value&&typeof value==="object"&&!Array.isArray(value)?value:{};
+ }catch(error){return {};}
+}
+function hasOfflineVerifier(id){
+ const record=readOfflineVerifiers()[id];
+ return !!(record&&record.salt&&record.hash&&record.iterations);
+}
+async function createOfflineVerifier(code){
+ if(!window.crypto||!window.crypto.subtle)throw new Error("This browser does not support secure offline code verification. Update the browser and try again.");
+ const salt=window.crypto.getRandomValues(new Uint8Array(16));
+ const key=await window.crypto.subtle.importKey("raw",new TextEncoder().encode(code),"PBKDF2",false,["deriveBits"]);
+ const bits=await window.crypto.subtle.deriveBits({name:"PBKDF2",salt,iterations:OFFLINE_HASH_ITERATIONS,hash:"SHA-256"},key,256);
+ const toHex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
+ return {salt:toHex(salt),hash:toHex(new Uint8Array(bits)),iterations:OFFLINE_HASH_ITERATIONS};
+}
+async function saveOfflineVerifier(id,code){
+ const verifier=await createOfflineVerifier(code);
+ const records=readOfflineVerifiers();
+ records[id]=verifier;
+ try{localStorage.setItem(OFFLINE_VERIFIERS_KEY,JSON.stringify(records));}
+ catch(error){throw new Error("The offline access record could not be saved in this browser. Check the browser's site storage settings and try again.");}
+}
+async function verifyOfflineCode(id,code){
+ const verifier=readOfflineVerifiers()[id];
+ if(!verifier||!verifier.salt||!verifier.hash||!verifier.iterations||!window.crypto||!window.crypto.subtle)return false;
+ try{
+  const fromHex=value=>new Uint8Array(value.match(/.{2}/g).map(byte=>parseInt(byte,16)));
+  const salt=fromHex(verifier.salt), expected=fromHex(verifier.hash);
+  const key=await window.crypto.subtle.importKey("raw",new TextEncoder().encode(code),"PBKDF2",false,["deriveBits"]);
+  const bits=await window.crypto.subtle.deriveBits({name:"PBKDF2",salt,iterations:verifier.iterations,hash:"SHA-256"},key,256);
+  const actual=new Uint8Array(bits);
+  if(actual.length!==expected.length)return false;
+  let difference=0; for(let i=0;i<actual.length;i++)difference|=actual[i]^expected[i];
+  return difference===0;
+ }catch(error){console.warn("Offline code verification failed:",error);return false;}
+}
 async function refreshSavedLabels(){
  const labels=[...$("moduleCards").querySelectorAll("[data-saved-label]")];
  for(const label of labels){
-  const saved=await isPdfSaved(label.dataset.savedLabel);
-  label.textContent=saved?"Saved on this device · Available offline":"Not yet saved on this device";
+  const id=label.dataset.savedLabel, saved=await isPdfSaved(id), verified=saved&&hasOfflineVerifier(id);
+  label.textContent=verified?"Saved on this device · Code required offline":saved?"Saved PDF · Re-prepare online to enable offline code checking":"Not yet saved on this device";
  }
 }
 
@@ -410,7 +451,7 @@ function updateOfflinePanel(){
  }
  panel.classList.remove("hidden");
  $("offlinePrepareTitle").textContent=`Prepare ${selectedGrade} Library`;
- $("offlinePrepareDescription").textContent=`Save the published ${selectedGrade} PDFs on this device. Each material that is not already saved will require its own access code.`;
+ $("offlinePrepareDescription").textContent=`Save the published ${selectedGrade} PDFs on this device. Each PDF will still require its own access code whenever it is opened offline. Previously saved PDFs may need to be verified again online once.`;
  button.textContent=`Prepare ${selectedGrade} Library`;
 }
 
@@ -418,76 +459,34 @@ $("prepareOfflineButton").addEventListener("click",prepareOfflineLibrary);
 
 async function prepareOfflineLibrary(){
  if(selectedGrade==="all")return;
- if(!navigator.onLine || !sb){
-  message($("offlinePrepareStatus"),"Connect to the internet before preparing this grade's library. Previously saved PDFs remain available offline.","error");
-  return;
- }
-
+ if(!navigator.onLine||!sb){message($("offlinePrepareStatus"),"Connect to the internet before preparing this grade's library and setting up offline code verification.","error");return;}
  const gradeModules=modules.filter(m=>m.grade===selectedGrade);
- if(!gradeModules.length){
-  message($("offlinePrepareStatus"),`There are no published materials listed for ${selectedGrade}.`,"notice");
-  return;
- }
-
- const button=$("prepareOfflineButton");
- const status=$("offlinePrepareStatus");
- const track=$("offlineProgressTrack");
- const fill=$("offlineProgressFill");
- button.disabled=true;
- track.classList.remove("hidden");
- status.classList.remove("hidden");
-
- let saved=0, alreadySaved=0, skipped=0, failed=0, completed=0;
- const total=gradeModules.length;
-
- for(const m of gradeModules){
-  message(status,`Checking ${completed+1} of ${total}: ${m.title}`,"notice");
-
-  if(await isPdfSaved(m.id)){
-   alreadySaved++;
-   completed++;
-   fill.style.width=`${Math.round(completed/total*100)}%`;
-   continue;
+ if(!gradeModules.length){message($("offlinePrepareStatus"),`There are no published materials listed for ${selectedGrade}.`,"notice");return;}
+ const button=$("prepareOfflineButton"),status=$("offlinePrepareStatus"),track=$("offlineProgressTrack"),fill=$("offlineProgressFill");
+ button.disabled=true;track.classList.remove("hidden");status.classList.remove("hidden");
+ let saved=0,alreadyReady=0,skipped=0,failed=0,completed=0;const total=gradeModules.length;
+ try{
+  for(const m of gradeModules){
+   message(status,`Checking ${completed+1} of ${total}: ${m.title}`,"notice");
+   const pdfAlreadySaved=await isPdfSaved(m.id),verifierAlreadySaved=hasOfflineVerifier(m.id);
+   if(pdfAlreadySaved&&verifierAlreadySaved){alreadyReady++;completed++;fill.style.width=`${Math.round(completed/total*100)}%`;continue;}
+   const code=prompt(`Enter the access code for this material:\n\n${m.title}\n${m.grade} · ${m.subject}\n\nThis code will be required whenever this PDF is opened offline. Choose Cancel to stop preparing the remaining materials.`);
+   if(code===null){skipped+=total-completed;break;}
+   try{
+    const {data,error}=await sb.functions.invoke("get-protected-module",{body:{module_id:m.id,access_code:code}});
+    if(error||!data?.success)throw new Error(data?.message||describeError(error)||"Access code verification failed.");
+    if(!pdfAlreadySaved){
+     const response=await fetch(data.signedUrl);if(!response.ok)throw new Error("The PDF download failed.");
+     const blob=await response.blob(),cache=await caches.open(PDF_CACHE_NAME);
+    await cache.put(offlinePdfRequest(m.id),new Response(blob,{headers:{"Content-Type":"application/pdf"}}));
+    }
+    await saveOfflineVerifier(m.id,code);
+    if(pdfAlreadySaved)alreadyReady++;else saved++;
+   }catch(error){failed++;alert(`Could not prepare "${m.title}".\n\n${error.message||"Unknown error"}`);}
+   completed++;fill.style.width=`${Math.round(completed/total*100)}%`;
   }
-
-  const code=prompt(`Enter the access code for this material:\n\n${m.title}\n${m.grade} · ${m.subject}\n\nChoose Cancel to stop preparing the remaining materials.`);
-  if(code===null){
-   skipped+=total-completed;
-   break;
-  }
-
-  try{
-   const {data,error}=await sb.functions.invoke(
-    "get-protected-module",
-    {body:{module_id:m.id,access_code:code}}
-   );
-   if(error || !data?.success){
-    throw new Error(data?.message||describeError(error)||"Access code verification failed.");
-   }
-
-   const response=await fetch(data.signedUrl);
-   if(!response.ok)throw new Error("The PDF download failed.");
-
-   const blob=await response.blob();
-   const cache=await caches.open(PDF_CACHE_NAME);
-   await cache.put(
-    offlinePdfRequest(m.id),
-    new Response(blob,{headers:{"Content-Type":"application/pdf"}})
-   );
-   saved++;
-  }catch(error){
-   failed++;
-   alert(`Could not save "${m.title}".\n\n${error.message||"Unknown error"}`);
-  }
-
-  completed++;
-  fill.style.width=`${Math.round(completed/total*100)}%`;
- }
-
- await refreshSavedLabels();
- button.disabled=false;
-
- const summary=`Preparation finished for ${selectedGrade}. Newly saved: ${saved}. Already saved: ${alreadySaved}. Skipped: ${skipped}. Failed: ${failed}.`;
+ }finally{await refreshSavedLabels();button.disabled=false;}
+ const summary=`Preparation finished for ${selectedGrade}. Newly saved: ${saved}. Already ready for offline use: ${alreadyReady}. Skipped: ${skipped}. Failed: ${failed}.`;
  message(status,summary,failed?"error":"success");
 }
 
@@ -527,26 +526,26 @@ async function openMaterial(id) {
   const cache = await caches.open("laya-jhs-pdfs-v1");
   const savedPDF = await cache.match(cacheKey);
 
-  // Offline: open previously unlocked PDF
-  if (!navigator.onLine) {
-    if (savedPDF) {
-      const blob = await savedPDF.blob();
-      openPDF(blob);
+     // Offline: require this material's locally stored code verifier.
+   if (!navigator.onLine) {
+     if (!savedPDF) {
+       alert("This material has not been saved on this device yet. Connect to the internet and prepare it first.");
+       return;
+     }
+     if (!hasOfflineVerifier(id)) {
+       alert("This PDF was saved before offline code checking was enabled. Connect to the internet and prepare this grade's library again to set up its access code.");
+       return;
+     }
+     const offlineCode=prompt(`Enter the access code for this material:\n${m.title}`);
+     if(offlineCode===null)return;
+     const accepted=await verifyOfflineCode(id,offlineCode);
+     if(!accepted){alert("Incorrect access code. This material remains locked.");return;}
+     const blob=await savedPDF.blob();openPDF(blob);
+     $("status").textContent="Offline mode: Access code verified. The saved material was opened on this device.";
+     return;
+   }
 
-      $("status").textContent =
-        "Offline mode: Previously unlocked material opened from this device.";
-
-      return;
-    }
-
-    alert(
-      "This material has not been saved on this device yet. Connect to the internet and unlock it first."
-    );
-
-    return;
-  }
-
-  // Online: verify the access code normally
+// Online: verify the access code normally
   const code = prompt(
     `Enter the access code for:\n${m.title}`
   );
@@ -581,20 +580,14 @@ async function openMaterial(id) {
 
     const blob = await response.blob();
 
-    // Save the unlocked PDF for future offline access
-    await cache.put(
-      cacheKey,
-      new Response(blob, {
-        headers: {
-          "Content-Type": "application/pdf"
-        }
-      })
-    );
+     // Save the PDF and a salted verifier, never the access code itself.
+    await cache.put(cacheKey,new Response(blob,{headers:{"Content-Type":"application/pdf"}}));
+     await saveOfflineVerifier(id,code);
 
     openPDF(blob);
 
     $("status").textContent =
-      "Material unlocked and saved on this device for offline access.";
+      "Material unlocked. This device will require its access code whenever the saved PDF is opened offline.";
 
   } catch (err) {
     alert(err.message || "Unable to open material.");
