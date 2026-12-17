@@ -508,100 +508,128 @@ window.addEventListener("offline",()=>{
 // OPEN PROTECTED MODULE
 
 async function openMaterial(id) {
-  const m = modules.find(x => x.id === id);
-  if (!m) return;
+   const m = modules.find(x => x.id === id);
+   if (!m) return;
 
-  const cacheKey = new Request(
-    new URL(
-      `offline-pdfs/${encodeURIComponent(id)}.pdf`,
-      location.href
-    )
-  );
+   // Open a blank tab immediately during the student's click action.
+   // This avoids Chrome blocking a tab opened only after asynchronous work.
+   const pdfWindow = window.open("about:blank", "_blank");
 
-  const openPDF = blob => {
-    const local = URL.createObjectURL(blob);
-    const w = window.open(local, "_blank");
+   const closeBlankTab = () => {
+     if (pdfWindow && !pdfWindow.closed) pdfWindow.close();
+   };
 
-    if (!w) {
-      const a = document.createElement("a");
-      a.href = local;
-      a.download = m.title + ".pdf";
-      a.click();
-    }
-  };
+   const cacheKey = new Request(
+     new URL(
+       `offline-pdfs/${encodeURIComponent(id)}.pdf`,
+       location.href
+     )
+   );
 
-  // Check whether this PDF was previously saved
-  const cache = await caches.open("laya-jhs-pdfs-v1");
-  const savedPDF = await cache.match(cacheKey);
+   const openPDF = blob => {
+     const local = URL.createObjectURL(blob);
+
+     if (pdfWindow && !pdfWindow.closed) {
+       pdfWindow.location.href = local;
+     } else {
+       // If pop-ups are blocked, show the PDF in the current tab
+       // instead of forcing an automatic download.
+       window.location.href = local;
+     }
+   };
+
+   try {
+     const cache = await caches.open(PDF_CACHE_NAME);
+     const savedPDF = await cache.match(cacheKey);
 
      // Offline: require this material's locally stored code verifier.
-   if (!navigator.onLine) {
-     if (!savedPDF) {
-       alert("This material has not been saved on this device yet. Connect to the internet and prepare it first.");
+     if (!navigator.onLine) {
+       if (!savedPDF) {
+         closeBlankTab();
+         alert("This material has not been saved on this device yet. Connect to the internet and prepare it first.");
+         return;
+       }
+
+       if (!hasOfflineVerifier(id)) {
+         closeBlankTab();
+         alert("This PDF was saved before offline code checking was enabled. Connect to the internet and prepare this grade's library again to set up its access code.");
+         return;
+       }
+
+       const offlineCode = prompt(`Enter the access code for this material:\n${m.title}`);
+       if (offlineCode === null) {
+         closeBlankTab();
+         return;
+       }
+
+       const accepted = await verifyOfflineCode(id, offlineCode);
+       if (!accepted) {
+         closeBlankTab();
+         alert("Incorrect access code. This material remains locked.");
+         return;
+       }
+
+       const blob = await savedPDF.blob();
+       openPDF(blob);
+       $("status").textContent = "Offline mode: Access code verified. The saved material was opened on this device.";
        return;
      }
-     if (!hasOfflineVerifier(id)) {
-       alert("This PDF was saved before offline code checking was enabled. Connect to the internet and prepare this grade's library again to set up its access code.");
+
+     // Online: verify the access code normally.
+     const code = prompt(`Enter the access code for:\n${m.title}`);
+     if (code === null) {
+       closeBlankTab();
        return;
      }
-     const offlineCode=prompt(`Enter the access code for this material:\n${m.title}`);
-     if(offlineCode===null)return;
-     const accepted=await verifyOfflineCode(id,offlineCode);
-     if(!accepted){alert("Incorrect access code. This material remains locked.");return;}
-     const blob=await savedPDF.blob();openPDF(blob);
-     $("status").textContent="Offline mode: Access code verified. The saved material was opened on this device.";
-     return;
+
+     const btn = [
+       ...$("moduleCards").querySelectorAll("button")
+     ].find(x => x.dataset.open === id);
+
+     if (btn) btn.disabled = true;
+
+     try {
+       const { data, error } = await sb.functions.invoke(
+         "get-protected-module",
+         { body: { module_id: id, access_code: code } }
+       );
+
+       if (error || !data?.success) {
+         throw new Error(
+           data?.message ||
+           describeError(error) ||
+           "The access code could not be verified."
+         );
+       }
+
+       const response = await fetch(data.signedUrl);
+       if (!response.ok) {
+         throw new Error("The PDF could not be retrieved.");
+       }
+
+       const blob = await response.blob();
+
+       // Save the PDF and a salted verifier, never the access code itself.
+       await cache.put(
+         cacheKey,
+         new Response(blob, { headers: { "Content-Type": "application/pdf" } })
+       );
+       await saveOfflineVerifier(id, code);
+
+       openPDF(blob);
+       $("status").textContent =
+         "Material unlocked. This device will require its access code whenever the saved PDF is opened offline.";
+
+     } catch (err) {
+       closeBlankTab();
+       alert(err.message || "Unable to open material.");
+     } finally {
+       if (btn) btn.disabled = false;
+     }
+   } catch (err) {
+     closeBlankTab();
+     alert(err.message || "Unable to open material.");
    }
-
-// Online: verify the access code normally
-  const code = prompt(
-    `Enter the access code for:\n${m.title}`
-  );
-
-  if (code === null) return;
-
-  const btn = [
-    ...$("moduleCards").querySelectorAll("button")
-  ].find(x => x.dataset.open === id);
-
-  if (btn) btn.disabled = true;
-
-  try {
-    const { data, error } = await sb.functions.invoke(
-      "get-protected-module",
-      { body: { module_id: id, access_code: code } }
-    );
-
-    if (error || !data?.success) {
-      throw new Error(
-        data?.message ||
-        describeError(error) ||
-        "The access code could not be verified."
-      );
-    }
-
-    const response = await fetch(data.signedUrl);
-
-    if (!response.ok) {
-      throw new Error("The PDF could not be downloaded.");
-    }
-
-    const blob = await response.blob();
-
-     // Save the PDF and a salted verifier, never the access code itself.
-    await cache.put(cacheKey,new Response(blob,{headers:{"Content-Type":"application/pdf"}}));
-     await saveOfflineVerifier(id,code);
-
-    openPDF(blob);
-
-    $("status").textContent =
-      "Material unlocked. This device will require its access code whenever the saved PDF is opened offline.";
-
-  } catch (err) {
-    alert(err.message || "Unable to open material.");
-  } finally {
-    if (btn) btn.disabled = false;
-  }
 }
 
 // ADMINISTRATOR LOGIN
