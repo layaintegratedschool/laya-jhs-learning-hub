@@ -83,7 +83,6 @@ footer{text-align:center;color:var(--muted);padding:30px 16px;font-size:.85rem}
  <div id="categorySection" class="hidden">
   <h3 class="category-heading" id="categoryHeading">Choose a term or resource category</h3>
   <div class="categories" id="categoryFilters">
-   <button class="category-btn active" data-category="all">All Categories</button>
    <button class="category-btn" data-category="Term 1">Term 1</button>
    <button class="category-btn" data-category="Term 2">Term 2</button>
    <button class="category-btn" data-category="Term 3">Term 3</button>
@@ -235,7 +234,7 @@ const OFFLINE_HASH_ITERATIONS = 210000;
 
 let modules = [];
 let selectedGrade = "all";
-let selectedCategory = "all";
+let selectedCategory = null;
 let adminUser = null;
 
 const $ = id => document.getElementById(id);
@@ -387,10 +386,24 @@ function renderModules(){
  const subject=$("subjectFilter").value;
 
  updateCategoryFilters();
+ updateOfflinePanel();
+
+ // Do not display any materials until a grade and category are selected.
+ if(selectedGrade==="all"){
+  $("moduleCards").innerHTML="";
+  $("status").textContent="Choose a grade level to view its learning materials.";
+  return;
+ }
+
+ if(!selectedCategory){
+  $("moduleCards").innerHTML="";
+  $("status").textContent="Choose a term or resource category above to view its learning materials.";
+  return;
+ }
 
  const filtered=modules.filter(m=>
-  (selectedGrade==="all"||m.grade===selectedGrade)&&
-  (selectedCategory==="all"||m.term_category===selectedCategory)&&
+  m.grade===selectedGrade&&
+  m.term_category===selectedCategory&&
   (subject==="all"||m.subject===subject)&&
   (`${m.title} ${m.description||""}`).toLowerCase().includes(q)
  );
@@ -416,7 +429,6 @@ function renderModules(){
   b.addEventListener("click",()=>openMaterial(b.dataset.open));
  });
 
- updateOfflinePanel();
  refreshSavedLabels();
 }
 
@@ -425,7 +437,7 @@ $("gradeFilters").addEventListener("click",e=>{
  if(!b)return;
 
  selectedGrade=b.dataset.grade;
- selectedCategory="all";
+ selectedCategory=null;
 
  document.querySelectorAll(".grade-btn").forEach(x=>{
   x.classList.toggle("active",x===b);
