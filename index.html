@@ -26,9 +26,10 @@ main{max-width:1100px;margin:28px auto;padding:0 18px}
 .toolbar{display:flex;gap:10px;flex-wrap:wrap;margin:18px 0}
 .toolbar input,.toolbar select,input,textarea,select{font:inherit;border:1px solid var(--line);border-radius:8px;padding:10px;background:white;color:var(--ink)}
 .toolbar input{flex:1;min-width:210px}
-.grades{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}
-.grade-btn{background:#e8efea;color:var(--green)}
-.grade-btn.active{background:var(--green);color:white}
+.grades,.categories{display:flex;gap:8px;flex-wrap:wrap;margin:16px 0}
+.grade-btn,.category-btn{background:#e8efea;color:var(--green)}
+.grade-btn.active,.category-btn.active{background:var(--green);color:white}
+.category-heading{margin:20px 0 8px;font-size:1rem}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(245px,1fr));gap:14px}
 .card{background:white;border:1px solid var(--line);border-radius:13px;padding:17px;box-shadow:0 2px 8px #173b3208}
 .card h3{margin:7px 0 4px}
@@ -68,7 +69,7 @@ footer{text-align:center;color:var(--muted);padding:30px 16px;font-size:.85rem}
 <main>
  <section class="intro">
   <h2>Learning Materials</h2>
-  <div class="muted">Choose your grade level and subject to find available learning materials.</div>
+  <div class="muted">Choose your grade level, term, and subject to find available learning materials.</div>
  </section>
 
  <div class="grades" id="gradeFilters">
@@ -77,6 +78,17 @@ footer{text-align:center;color:var(--muted);padding:30px 16px;font-size:.85rem}
   <button class="grade-btn" data-grade="Grade 8">Grade 8</button>
   <button class="grade-btn" data-grade="Grade 9">Grade 9</button>
   <button class="grade-btn" data-grade="Grade 10">Grade 10</button>
+ </div>
+
+ <div id="categorySection" class="hidden">
+  <h3 class="category-heading" id="categoryHeading">Choose a term or resource category</h3>
+  <div class="categories" id="categoryFilters">
+   <button class="category-btn active" data-category="all">All Categories</button>
+   <button class="category-btn" data-category="Term 1">Term 1</button>
+   <button class="category-btn" data-category="Term 2">Term 2</button>
+   <button class="category-btn" data-category="Term 3">Term 3</button>
+   <button class="category-btn" data-category="Books & General Resources">Books & General Resources</button>
+  </div>
  </div>
 
  <section id="offlinePreparePanel" class="offline-tools hidden">
@@ -144,6 +156,15 @@ footer{text-align:center;color:var(--muted);padding:30px 16px;font-size:.85rem}
      </select>
     </div>
     <div class="field">
+     <label for="termCategory">Term / Resource category</label>
+     <select id="termCategory" required>
+      <option value="Term 1">Term 1</option>
+      <option value="Term 2">Term 2</option>
+      <option value="Term 3">Term 3</option>
+      <option value="Books & General Resources">Books & General Resources</option>
+     </select>
+    </div>
+    <div class="field">
      <label for="subject">Subject</label>
      <select id="subject" required>
       <option>English</option><option>Filipino</option><option>Mathematics</option><option>Science</option><option>Araling Panlipunan</option><option>MAPEH</option><option>TLE</option><option>ESP</option><option>Other</option>
@@ -185,6 +206,13 @@ const SUPABASE_ANON_KEY = "sb_publishable_I_GcwxTE_dPtSTRCNYzOFQ_0xFwR5D2";
 const ADMIN_USER_ID = "541cbfeb-6ea6-4640-b80d-0ffd4c4abb6c";
 const BUCKET = "learning-materials";
 
+const CATEGORIES = [
+ "Term 1",
+ "Term 2",
+ "Term 3",
+ "Books & General Resources"
+];
+
 const sb = window.supabase?.createClient
  ? window.supabase.createClient(
     SUPABASE_URL,
@@ -207,6 +235,7 @@ const OFFLINE_HASH_ITERATIONS = 210000;
 
 let modules = [];
 let selectedGrade = "all";
+let selectedCategory = "all";
 let adminUser = null;
 
 const $ = id => document.getElementById(id);
@@ -290,19 +319,21 @@ $("passwordResetForm").addEventListener("submit",async e=>{
 
 // PUBLIC MATERIALS
 async function loadModules(){
- // Try Supabase while online. The public catalog contains metadata only,
- // never access codes or private file paths.
  if(sb && navigator.onLine){
   try{
    const {data,error}=await sb
     .from("public_modules")
-    .select("id,title,grade,subject,description,published,created_at")
+    .select("id,title,grade,subject,description,published,created_at,term_category")
     .eq("published",true)
     .order("created_at",{ascending:false});
 
    if(error)throw error;
 
-   modules=data||[];
+   modules=(data||[]).map(m=>({
+    ...m,
+    term_category:m.term_category||"Term 1"
+   }));
+
    try{localStorage.setItem(MODULES_CACHE_KEY,JSON.stringify(modules));}catch(e){}
    renderModules();
    return;
@@ -311,13 +342,14 @@ async function loadModules(){
   }
  }
 
- // If offline (or Supabase is unavailable), use the last public catalog
- // saved on this device so the page still works after a refresh.
  try{
   const saved=localStorage.getItem(MODULES_CACHE_KEY);
   if(saved){
    const parsed=JSON.parse(saved);
-   modules=Array.isArray(parsed)?parsed:[];
+   modules=Array.isArray(parsed)?parsed.map(m=>({
+    ...m,
+    term_category:m.term_category||"Term 1"
+   })):[];
    renderModules();
    message($("status"),"Offline catalog: showing the last materials list saved on this device. Only PDFs previously saved here can be opened offline.","notice");
    return;
@@ -334,19 +366,41 @@ async function loadModules(){
   "error");
 }
 
+function updateCategoryFilters(){
+ const section=$("categorySection");
+
+ if(selectedGrade==="all"){
+  section.classList.add("hidden");
+  return;
+ }
+
+ section.classList.remove("hidden");
+ $("categoryHeading").textContent=`${selectedGrade} — Choose a term or resource category`;
+
+ $("categoryFilters").querySelectorAll("[data-category]").forEach(button=>{
+  button.classList.toggle("active",button.dataset.category===selectedCategory);
+ });
+}
+
 function renderModules(){
  const q=$("search").value.toLowerCase();
  const subject=$("subjectFilter").value;
 
+ updateCategoryFilters();
+
  const filtered=modules.filter(m=>
   (selectedGrade==="all"||m.grade===selectedGrade)&&
+  (selectedCategory==="all"||m.term_category===selectedCategory)&&
   (subject==="all"||m.subject===subject)&&
   (`${m.title} ${m.description||""}`).toLowerCase().includes(q)
  );
 
  $("moduleCards").innerHTML=filtered.map(m=>`
   <article class="card">
-   <span class="tag">${escapeHtml(m.grade)} · ${escapeHtml(m.subject)}</span>
+   <span class="tag">${escapeHtml(m.term_category||"Term 1")}</span>
+   <div style="margin-top:6px">
+    <span class="tag">${escapeHtml(m.grade)} · ${escapeHtml(m.subject)}</span>
+   </div>
    <h3>${escapeHtml(m.title)}</h3>
    <p>${escapeHtml(m.description||"Learning material")}</p>
    <small class="muted" data-saved-label="${escapeHtml(m.id)}">Checking this device…</small>
@@ -356,11 +410,12 @@ function renderModules(){
 
  $("status").textContent=filtered.length
   ?`${filtered.length} learning material(s) available.`
-  :"No published learning materials found.";
+  :"No published learning materials found in this category.";
 
  $("moduleCards").querySelectorAll("[data-open]").forEach(b=>{
   b.addEventListener("click",()=>openMaterial(b.dataset.open));
  });
+
  updateOfflinePanel();
  refreshSavedLabels();
 }
@@ -370,9 +425,20 @@ $("gradeFilters").addEventListener("click",e=>{
  if(!b)return;
 
  selectedGrade=b.dataset.grade;
+ selectedCategory="all";
+
  document.querySelectorAll(".grade-btn").forEach(x=>{
   x.classList.toggle("active",x===b);
  });
+
+ renderModules();
+});
+
+$("categoryFilters").addEventListener("click",e=>{
+ const b=e.target.closest("[data-category]");
+ if(!b)return;
+
+ selectedCategory=b.dataset.category;
  renderModules();
 });
 
@@ -401,10 +467,12 @@ function readOfflineVerifiers(){
   return value&&typeof value==="object"&&!Array.isArray(value)?value:{};
  }catch(error){return {};}
 }
+
 function hasOfflineVerifier(id){
  const record=readOfflineVerifiers()[id];
  return !!(record&&record.salt&&record.hash&&record.iterations);
 }
+
 async function createOfflineVerifier(code){
  if(!window.crypto||!window.crypto.subtle)throw new Error("This browser does not support secure offline code verification. Update the browser and try again.");
  const salt=window.crypto.getRandomValues(new Uint8Array(16));
@@ -413,6 +481,7 @@ async function createOfflineVerifier(code){
  const toHex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,"0")).join("");
  return {salt:toHex(salt),hash:toHex(new Uint8Array(bits)),iterations:OFFLINE_HASH_ITERATIONS};
 }
+
 async function saveOfflineVerifier(id,code){
  const verifier=await createOfflineVerifier(code);
  const records=readOfflineVerifiers();
@@ -420,6 +489,7 @@ async function saveOfflineVerifier(id,code){
  try{localStorage.setItem(OFFLINE_VERIFIERS_KEY,JSON.stringify(records));}
  catch(error){throw new Error("The offline access record could not be saved in this browser. Check the browser's site storage settings and try again.");}
 }
+
 async function verifyOfflineCode(id,code){
  const verifier=readOfflineVerifiers()[id];
  if(!verifier||!verifier.salt||!verifier.hash||!verifier.iterations||!window.crypto||!window.crypto.subtle)return false;
@@ -434,6 +504,7 @@ async function verifyOfflineCode(id,code){
   return difference===0;
  }catch(error){console.warn("Offline code verification failed:",error);return false;}
 }
+
 async function refreshSavedLabels(){
  const labels=[...$("moduleCards").querySelectorAll("[data-saved-label]")];
  for(const label of labels){
@@ -445,55 +516,76 @@ async function refreshSavedLabels(){
 function updateOfflinePanel(){
  const panel=$("offlinePreparePanel");
  const button=$("prepareOfflineButton");
+
  if(selectedGrade==="all"){
   panel.classList.add("hidden");
   return;
  }
+
  panel.classList.remove("hidden");
  $("offlinePrepareTitle").textContent=`Prepare ${selectedGrade} Library`;
- $("offlinePrepareDescription").textContent=`Save the published ${selectedGrade} PDFs on this device. Each PDF will still require its own access code whenever it is opened offline. Previously saved PDFs may need to be verified again online once.`;
+ $("offlinePrepareDescription").textContent=`Save all published ${selectedGrade} PDFs, including all three terms and Books & General Resources, on this device. Each PDF will still require its own access code whenever it is opened offline.`;
  button.textContent=`Prepare ${selectedGrade} Library`;
 }
 
-// Bind the offline preparation button only when it exists.
- // This prevents a missing/stale offline panel from stopping the rest
- // of the page scripts, including the Administrator login.
 const prepareOfflineButton = $("prepareOfflineButton");
 if (prepareOfflineButton) {
-  prepareOfflineButton.addEventListener("click", prepareOfflineLibrary);
+ prepareOfflineButton.addEventListener("click", prepareOfflineLibrary);
 } else {
-  console.warn("Offline preparation panel is unavailable; administrator functions remain available.");
+ console.warn("Offline preparation panel is unavailable; administrator functions remain available.");
 }
 
 async function prepareOfflineLibrary(){
  if(selectedGrade==="all")return;
  if(!navigator.onLine||!sb){message($("offlinePrepareStatus"),"Connect to the internet before preparing this grade's library and setting up offline code verification.","error");return;}
+
+ // Prepare every published material for this grade, regardless of selected category.
  const gradeModules=modules.filter(m=>m.grade===selectedGrade);
+
  if(!gradeModules.length){message($("offlinePrepareStatus"),`There are no published materials listed for ${selectedGrade}.`,"notice");return;}
+
  const button=$("prepareOfflineButton"),status=$("offlinePrepareStatus"),track=$("offlineProgressTrack"),fill=$("offlineProgressFill");
  button.disabled=true;track.classList.remove("hidden");status.classList.remove("hidden");
  let saved=0,alreadyReady=0,skipped=0,failed=0,completed=0;const total=gradeModules.length;
+
  try{
   for(const m of gradeModules){
    message(status,`Checking ${completed+1} of ${total}: ${m.title}`,"notice");
    const pdfAlreadySaved=await isPdfSaved(m.id),verifierAlreadySaved=hasOfflineVerifier(m.id);
+
    if(pdfAlreadySaved&&verifierAlreadySaved){alreadyReady++;completed++;fill.style.width=`${Math.round(completed/total*100)}%`;continue;}
-   const code=prompt(`Enter the access code for this material:\n\n${m.title}\n${m.grade} · ${m.subject}\n\nThis code will be required whenever this PDF is opened offline. Choose Cancel to stop preparing the remaining materials.`);
+
+   const code=prompt(`Enter the access code for this material:\n\n${m.title}\n${m.grade} · ${m.subject} · ${m.term_category||"Term 1"}\n\nThis code will be required whenever this PDF is opened offline. Choose Cancel to stop preparing the remaining materials.`);
+
    if(code===null){skipped+=total-completed;break;}
+
    try{
     const {data,error}=await sb.functions.invoke("get-protected-module",{body:{module_id:m.id,access_code:code}});
     if(error||!data?.success)throw new Error(data?.message||describeError(error)||"Access code verification failed.");
+
     if(!pdfAlreadySaved){
-     const response=await fetch(data.signedUrl);if(!response.ok)throw new Error("The PDF download failed.");
+     const response=await fetch(data.signedUrl);
+     if(!response.ok)throw new Error("The PDF download failed.");
      const blob=await response.blob(),cache=await caches.open(PDF_CACHE_NAME);
-    await cache.put(offlinePdfRequest(m.id),new Response(blob,{headers:{"Content-Type":"application/pdf"}}));
+     await cache.put(offlinePdfRequest(m.id),new Response(blob,{headers:{"Content-Type":"application/pdf"}}));
     }
+
     await saveOfflineVerifier(m.id,code);
     if(pdfAlreadySaved)alreadyReady++;else saved++;
-   }catch(error){failed++;alert(`Could not prepare "${m.title}".\n\n${error.message||"Unknown error"}`);}
-   completed++;fill.style.width=`${Math.round(completed/total*100)}%`;
+
+   }catch(error){
+    failed++;
+    alert(`Could not prepare "${m.title}".\n\n${error.message||"Unknown error"}`);
+   }
+
+   completed++;
+   fill.style.width=`${Math.round(completed/total*100)}%`;
   }
- }finally{await refreshSavedLabels();button.disabled=false;}
+ }finally{
+  await refreshSavedLabels();
+  button.disabled=false;
+ }
+
  const summary=`Preparation finished for ${selectedGrade}. Newly saved: ${saved}. Already ready for offline use: ${alreadyReady}. Skipped: ${skipped}. Failed: ${failed}.`;
  message(status,summary,failed?"error":"success");
 }
@@ -501,137 +593,131 @@ async function prepareOfflineLibrary(){
 window.addEventListener("online",()=>{
  if(sb)loadModules();
 });
+
 window.addEventListener("offline",()=>{
  $("status").textContent="You are offline. The saved catalog and previously saved PDFs can still be used on this device.";
 });
 
 // OPEN PROTECTED MODULE
-
 async function openMaterial(id) {
-  const m = modules.find(x => x.id === id);
-  if (!m) return;
+ const m = modules.find(x => x.id === id);
+ if (!m) return;
 
-  // Ask for the code FIRST, while this page is still the active tab.
-  // Do not open a blank tab before prompt(); Chrome may suppress the dialog.
-  const isOffline = !navigator.onLine;
+ const isOffline = !navigator.onLine;
 
-  if (!isOffline && !sb) {
-    alert("The online access service is unavailable. Refresh the page and try again.");
-    return;
+ if (!isOffline && !sb) {
+  alert("The online access service is unavailable. Refresh the page and try again.");
+  return;
+ }
+
+ if (isOffline && !hasOfflineVerifier(id)) {
+  alert("This PDF has not been prepared for offline code checking. Connect to the internet and prepare this grade's library first.");
+  return;
+ }
+
+ const code = prompt(`Enter the access code for this material:\n${m.title}`);
+ if (code === null) return;
+
+ const pdfWindow = window.open("about:blank", "_blank");
+
+ const closeBlankTab = () => {
+  try {
+   if (pdfWindow && !pdfWindow.closed) pdfWindow.close();
+  } catch (e) {}
+ };
+
+ const openPDF = blob => {
+  const objectUrl = URL.createObjectURL(blob);
+  if (pdfWindow && !pdfWindow.closed) {
+   pdfWindow.location.replace(objectUrl);
+  } else {
+   window.location.href = objectUrl;
+  }
+ };
+
+ const cacheKey = offlinePdfRequest(id);
+ let cache = null;
+ let savedPDF = null;
+
+ const btn = [...$("moduleCards").querySelectorAll("button")]
+  .find(x => x.dataset.open === id);
+ if (btn) btn.disabled = true;
+
+ try {
+  try {
+   cache = await caches.open(PDF_CACHE_NAME);
+   savedPDF = await cache.match(cacheKey);
+  } catch (cacheError) {
+   console.warn("Local PDF cache is unavailable:", cacheError);
   }
 
-  if (isOffline && !hasOfflineVerifier(id)) {
-    alert("This PDF has not been prepared for offline code checking. Connect to the internet and prepare this grade's library first.");
-    return;
+  if (isOffline) {
+   if (!savedPDF) {
+    throw new Error("This material has not been saved on this device yet. Connect to the internet and prepare it first.");
+   }
+
+   const accepted = await verifyOfflineCode(id, code);
+   if (!accepted) {
+    throw new Error("Incorrect access code. This material remains locked.");
+   }
+
+   const blob = await savedPDF.blob();
+   if (!blob || blob.size === 0) {
+    throw new Error("The saved PDF is empty or could not be read.");
+   }
+
+   openPDF(blob);
+   $("status").textContent = "Offline mode: Access code verified. The saved material was opened on this device.";
+   return;
   }
 
-  const code = prompt(`Enter the access code for this material:\n${m.title}`);
-  if (code === null) return;
+  $("status").textContent = "Verifying access code…";
 
-  // Only after the prompt is dismissed do we try to reserve a new tab.
-  // If Chrome blocks it, the PDF will open in the current tab instead.
-  const pdfWindow = window.open("about:blank", "_blank");
+  const { data, error } = await sb.functions.invoke(
+   "get-protected-module",
+   { body: { module_id: id, access_code: code } }
+  );
 
-  const closeBlankTab = () => {
-    try {
-      if (pdfWindow && !pdfWindow.closed) pdfWindow.close();
-    } catch (e) {}
-  };
+  if (error || !data?.success) {
+   throw new Error(data?.message || describeError(error) || "The access code could not be verified.");
+  }
 
-  const openPDF = blob => {
-    const objectUrl = URL.createObjectURL(blob);
-    if (pdfWindow && !pdfWindow.closed) {
-      pdfWindow.location.replace(objectUrl);
-    } else {
-      window.location.href = objectUrl;
-    }
-  };
+  $("status").textContent = "Access verified. Retrieving PDF…";
 
-  const cacheKey = offlinePdfRequest(id);
-  let cache = null;
-  let savedPDF = null;
+  const response = await fetch(data.signedUrl);
+  if (!response.ok) {
+   throw new Error(`The PDF could not be retrieved (HTTP ${response.status}).`);
+  }
 
-  const btn = [...$("moduleCards").querySelectorAll("button")]
-    .find(x => x.dataset.open === id);
-  if (btn) btn.disabled = true;
+  const blob = await response.blob();
+  if (!blob || blob.size === 0) {
+   throw new Error("The retrieved file is empty. Please check the uploaded PDF.");
+  }
+
+  openPDF(blob);
+  $("status").textContent = "Material opened. Preparing this PDF for offline use…";
 
   try {
-    try {
-      cache = await caches.open(PDF_CACHE_NAME);
-      savedPDF = await cache.match(cacheKey);
-    } catch (cacheError) {
-      console.warn("Local PDF cache is unavailable:", cacheError);
-    }
-
-    if (isOffline) {
-      if (!savedPDF) {
-        throw new Error("This material has not been saved on this device yet. Connect to the internet and prepare it first.");
-      }
-
-      const accepted = await verifyOfflineCode(id, code);
-      if (!accepted) {
-        throw new Error("Incorrect access code. This material remains locked.");
-      }
-
-      const blob = await savedPDF.blob();
-      if (!blob || blob.size === 0) {
-        throw new Error("The saved PDF is empty or could not be read.");
-      }
-
-      openPDF(blob);
-      $("status").textContent = "Offline mode: Access code verified. The saved material was opened on this device.";
-      return;
-    }
-
-    $("status").textContent = "Verifying access code…";
-
-    const { data, error } = await sb.functions.invoke(
-      "get-protected-module",
-      { body: { module_id: id, access_code: code } }
-    );
-
-    if (error || !data?.success) {
-      throw new Error(data?.message || describeError(error) || "The access code could not be verified.");
-    }
-
-    $("status").textContent = "Access verified. Retrieving PDF…";
-
-    const response = await fetch(data.signedUrl);
-    if (!response.ok) {
-      throw new Error(`The PDF could not be retrieved (HTTP ${response.status}).`);
-    }
-
-    const blob = await response.blob();
-    if (!blob || blob.size === 0) {
-      throw new Error("The retrieved file is empty. Please check the uploaded PDF.");
-    }
-
-    // Open the PDF before attempting optional offline storage.
-    openPDF(blob);
-    $("status").textContent = "Material opened. Preparing this PDF for offline use…";
-
-    // Offline preparation is best-effort and must not block viewing.
-    try {
-      if (!cache) cache = await caches.open(PDF_CACHE_NAME);
-      await cache.put(
-        cacheKey,
-        new Response(blob, { headers: { "Content-Type": "application/pdf" } })
-      );
-      await saveOfflineVerifier(id, code);
-      $("status").textContent = "Material opened. This device is also ready to require its access code offline.";
-      await refreshSavedLabels();
-    } catch (offlineError) {
-      console.warn("PDF opened, but offline preparation did not finish:", offlineError);
-      $("status").textContent = "Material opened successfully. Offline saving could not be completed; use Prepare Library later to set it up.";
-    }
-  } catch (err) {
-    closeBlankTab();
-    console.error("Unable to open material:", err);
-    alert(err.message || "Unable to open material. Please try again.");
-    $("status").textContent = "Unable to open this material. See the error message for details.";
-  } finally {
-    if (btn) btn.disabled = false;
+   if (!cache) cache = await caches.open(PDF_CACHE_NAME);
+   await cache.put(
+    cacheKey,
+    new Response(blob, { headers: { "Content-Type": "application/pdf" } })
+   );
+   await saveOfflineVerifier(id, code);
+   $("status").textContent = "Material opened. This device is also ready to require its access code offline.";
+   await refreshSavedLabels();
+  } catch (offlineError) {
+   console.warn("PDF opened, but offline preparation did not finish:", offlineError);
+   $("status").textContent = "Material opened successfully. Offline saving could not be completed; use Prepare Library later to set it up.";
   }
+ } catch (err) {
+  closeBlankTab();
+  console.error("Unable to open material:", err);
+  alert(err.message || "Unable to open material. Please try again.");
+  $("status").textContent = "Unable to open this material. See the error message for details.";
+ } finally {
+  if (btn) btn.disabled = false;
+ }
 }
 
 // ADMINISTRATOR LOGIN
@@ -640,6 +726,7 @@ $("adminToggle").addEventListener("click",async()=>{
   alert("Administrator functions require an internet connection. The public offline library can still be used.");
   return;
  }
+
  if(adminUser){
   $("adminPanel").classList.toggle("hidden");
   return;
@@ -684,7 +771,7 @@ function makeId(){
 async function loadAdminModules(){
  const {data,error}=await sb
   .from("teacher_access_codes")
-  .select("module_id,title,grade,subject,access_code,pdf_file,created_at")
+  .select("module_id,title,grade,subject,term_category,access_code,pdf_file,created_at")
   .order("created_at",{ascending:false});
 
  if(error){
@@ -696,7 +783,7 @@ async function loadAdminModules(){
   <div class="module-row">
    <div>
     <strong>${escapeHtml(m.title)}</strong>
-    <small>${escapeHtml(m.grade)} · ${escapeHtml(m.subject)} · Code:
+    <small>${escapeHtml(m.grade)} · ${escapeHtml(m.term_category||"Term 1")} · ${escapeHtml(m.subject)} · Code:
      <span class="code">${escapeHtml(m.access_code)}</span>
     </small>
    </div>
@@ -716,7 +803,7 @@ async function loadAdminModules(){
  });
 }
 
-// UPLOAD WITH EXACT ERROR LOCATION
+// UPLOAD WITH CATEGORY
 $("uploadForm").addEventListener("submit",async e=>{
  e.preventDefault();
 
@@ -735,11 +822,12 @@ $("uploadForm").addEventListener("submit",async e=>{
  const title=$("title").value.trim();
  const grade=$("grade").value;
  const subject=$("subject").value;
+ const termCategory=$("termCategory").value;
  const description=$("description").value.trim();
  const accessCode=$("accessCode").value.trim();
 
- if(!title||!accessCode){
-  message($("adminMessage"),"Please complete the material title and access code.","error");
+ if(!title||!accessCode||!CATEGORIES.includes(termCategory)){
+  message($("adminMessage"),"Please complete the material title, category, and access code.","error");
   return;
  }
 
@@ -750,7 +838,6 @@ $("uploadForm").addEventListener("submit",async e=>{
  button.disabled=true;
  button.textContent="Checking administrator session...";
 
- let uploadStage="Checking administrator session";
  let storageUploaded=false;
  let publicRecordCreated=false;
 
@@ -775,7 +862,7 @@ $("uploadForm").addEventListener("submit",async e=>{
   }
 
   // STEP 2: VERIFY THE USER WITH SUPABASE
-  uploadStage="Verifying administrator account";
+  button.textContent="Verifying administrator account...";
 
   const {data:userData,error:userError}=await sb.auth.getUser();
 
@@ -786,7 +873,6 @@ $("uploadForm").addEventListener("submit",async e=>{
   }
 
   // STEP 3: UPLOAD THE PDF TO PRIVATE STORAGE
-  uploadStage="STEP 1 - Uploading PDF to Supabase Storage";
   button.textContent="Uploading PDF...";
 
   let result=await sb.storage
@@ -803,17 +889,7 @@ $("uploadForm").addEventListener("submit",async e=>{
   storageUploaded=true;
 
   // STEP 4: INSERT THE PUBLIC MODULE INFORMATION
-  uploadStage="STEP 2 - Saving module information";
   button.textContent="Saving module information...";
-
-  const record={
-   module_id:id,
-   title:title,
-   grade:grade,
-   subject:subject,
-   pdf_file:path,
-   access_code:accessCode
-  };
 
   result=await sb.from("public_modules").insert({
    id:id,
@@ -821,6 +897,7 @@ $("uploadForm").addEventListener("submit",async e=>{
    grade:grade,
    subject:subject,
    description:description,
+   term_category:termCategory,
    published:true
   });
 
@@ -831,8 +908,17 @@ $("uploadForm").addEventListener("submit",async e=>{
   publicRecordCreated=true;
 
   // STEP 5: INSERT THE PRIVATE ACCESS-CODE RECORD
-  uploadStage="STEP 3 - Saving teacher access code";
   button.textContent="Saving access code...";
+
+  const record={
+   module_id:id,
+   title:title,
+   grade:grade,
+   subject:subject,
+   term_category:termCategory,
+   pdf_file:path,
+   access_code:accessCode
+  };
 
   result=await sb.from("teacher_access_codes").insert(record);
 
@@ -840,10 +926,9 @@ $("uploadForm").addEventListener("submit",async e=>{
    throw new Error("ACCESS CODE INSERT FAILED: "+describeError(result.error));
   }
 
-  // SUCCESS
   message(
    $("adminMessage"),
-   "Material uploaded and published successfully.",
+   `Material uploaded and published successfully under ${grade} · ${termCategory}.`,
    "success"
   );
 
@@ -856,7 +941,6 @@ $("uploadForm").addEventListener("submit",async e=>{
 
   let diagnostic="";
 
-  // CLEAN UP RECORDS CREATED DURING A FAILED UPLOAD
   if(publicRecordCreated){
    const cleanup=await sb
     .from("public_modules")
@@ -868,7 +952,6 @@ $("uploadForm").addEventListener("submit",async e=>{
    }
   }
 
-  // REMOVE THE PDF IF A LATER STEP FAILED
   if(storageUploaded){
    const cleanup=await sb.storage
     .from(BUCKET)
@@ -951,6 +1034,19 @@ async function deleteMaterial(id){
  if(r.error){
   alert("Access record deletion failed: "+describeError(r.error));
   return;
+ }
+
+ // Remove the deleted material from this device's offline catalog and verifier list.
+ modules=modules.filter(m=>m.id!==id);
+ try{
+  localStorage.setItem(MODULES_CACHE_KEY,JSON.stringify(modules));
+  const verifiers=readOfflineVerifiers();
+  delete verifiers[id];
+  localStorage.setItem(OFFLINE_VERIFIERS_KEY,JSON.stringify(verifiers));
+  const cache=await caches.open(PDF_CACHE_NAME);
+  await cache.delete(offlinePdfRequest(id));
+ }catch(error){
+  console.warn("Local offline cleanup could not be completed:",error);
  }
 
  await loadAdminModules();
